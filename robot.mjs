@@ -334,6 +334,7 @@ async function runOne(browsers, p, pi, dev) {
         co = await page.locator('body').innerText();
         if (subRe.test(co.replace(/,/g, ''))) break;
       }
+      if (/something went wrong|there was a problem|out of stock|no longer available/i.test(co)) throw new Error(`checkout error: ${co.match(/(something went wrong|there was a problem|out of stock|no longer available)[^\n]*/i)?.[0]}`);
       const coSub = co.replace(/,/g, '').match(subRe);
       const checkoutSubtotal = coSub ? Math.round(parseFloat(coSub[1]) * 100) : null;
       const coAmounts = allMoney(co);
