@@ -318,18 +318,43 @@ async function runOne(browsers, p, pi, dev) {
       await page.waitForTimeout(3000);
       await assertCheckoutPage(page);
       res.checkout = 'loaded';
-      // Phones collapse the order summary and show a tax-inclusive total; open it.
-      const toggle = page.getByRole('button', { name: /order summary/i }).first();
-      if (await toggle.isVisible().catch(() => false)) { await toggle.click().catch(() => {}); await page.waitForTimeout(1200); }
-      const co = await page.locator('body').innerText();
+      // Phones collapse the order summary and show only a total. Open it, then
+      // WAIT for the "Subtotal" row: reading too early (or clicking the toggle
+      // when the summary is already open, which closes it) left only the total
+      // (subtotal + shipping), which the old check then misreported as a price
+      // mismatch (e.g. cart $25.49, checkout total $33.76 = 25.49 + 8.27 ship).
+      const subRe = /subtotal[^$]{0,40}\$\s?(\d+\.\d{2})/i;
+      let co = '';
+      for (let attempt = 0; attempt < 3; attempt++) {
+        co = await page.locator('body').innerText();
+        if (subRe.test(co.replace(/,/g, ''))) break;
+        const toggle = page.getByRole('button', { name: /order summary/i }).first();
+        if (await toggle.isVisible().catch(() => false)) { await toggle.click().catch(() => {}); }
+        await page.waitForTimeout(2000);
+        co = await page.locator('body').innerText();
+        if (subRe.test(co.replace(/,/g, ''))) break;
+      }
       if (/something went wrong|there was a problem|out of stock|no longer available/i.test(co)) throw new Error(`checkout error: ${co.match(/(something went wrong|there was a problem|out of stock|no longer available)[^\n]*/i)?.[0]}`);
+      const coSub = co.replace(/,/g, '').match(subRe);
+      const checkoutSubtotal = coSub ? Math.round(parseFloat(coSub[1]) * 100) : null;
       const coAmounts = allMoney(co);
       step = 'price check (cart vs checkout)';
-      // Subtotal must appear; if the summary stayed collapsed, the total may
-      // only exceed it by tax (NV ≤ 8.4%) — anything else is a real mismatch.
-      const taxOnly = coAmounts.length > 0 && coAmounts.every((a) => a >= res.prices.cart && a <= Math.round(res.prices.cart * 1.1));
-      if (res.prices.cart != null && coAmounts.length && !coAmounts.includes(res.prices.cart) && !taxOnly) {
-        throw new Error(`checkout doesn't show the cart subtotal $${(res.prices.cart / 100).toFixed(2)} (saw ${coAmounts.slice(0, 5).map((c) => '$' + (c / 100).toFixed(2)).join(', ')})`);
+      // When the Subtotal row is readable it must equal the cart subtotal
+      // exactly. Only if the summary never opened do we fall back to the
+      // total, which may exceed the subtotal by tax (NV <= 8.4%) plus a
+      // shipping line (checkout can show a shipping estimate before address).
+      if (res.prices.cart != null && checkoutSubtotal != null) {
+        if (checkoutSubtotal !== res.prices.cart) {
+          throw new Error(`checkout subtotal $${(checkoutSubtotal / 100).toFixed(2)} != cart subtotal $${(res.prices.cart / 100).toFixed(2)}`);
+        }
+      } else if (res.prices.cart != null && coAmounts.length) {
+        const ship = co.replace(/,/g, '').match(/shipping[^$\n]{0,40}\$\s?(\d+\.\d{2})/i);
+        const shipC = ship ? Math.round(parseFloat(ship[1]) * 100) : 0;
+        const ok = coAmounts.includes(res.prices.cart)
+          || coAmounts.some((a) => a >= res.prices.cart && a <= Math.round(res.prices.cart * 1.1) + shipC);
+        if (!ok) {
+          throw new Error(`checkout doesn't show the cart subtotal $${(res.prices.cart / 100).toFixed(2)} (saw ${coAmounts.slice(0, 5).map((c) => '$' + (c / 100).toFixed(2)).join(', ')})`);
+        }
       }
       res.prices.checkout = coAmounts.length ? Math.max(...coAmounts) : null;
     }
