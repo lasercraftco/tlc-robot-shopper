@@ -148,7 +148,7 @@ export async function editRoundTrip(page, { answerRequiredChoices }) {
   const before = await qtyField(page).inputValue({ timeout: 10000 });
   await page.getByTestId('cart-edit-design').first().click({ timeout: 10000 });
   await page.waitForURL((u) => u.hostname === 'design.thelasercraft.co', { timeout: 45000 });
-  const cta = page.getByRole('button', { name: /(add (order )?to cart|approve)/i }).first();
+  const cta = page.getByRole('button', { name: /(add (order )?to cart|approve|update cart)/i }).first();
   const upload = page.getByRole('button', { name: /upload (your )?photo/i }).first();
   await cta.or(upload).first().waitFor({ state: 'visible', timeout: 45000 });
   // The saved photo loads after the button first paints.
