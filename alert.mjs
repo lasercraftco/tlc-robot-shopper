@@ -7,6 +7,7 @@
 // they recover. A single hiccup never reaches Tyler.
 import fs from 'node:fs';
 import { execSync } from 'node:child_process';
+import { judge } from './profiles.mjs';
 
 if (!fs.existsSync('out/results.json')) {
   // The shop step never produced results (setup/infra failure, not a site failure).
@@ -15,6 +16,8 @@ if (!fs.existsSync('out/results.json')) {
 }
 const results = JSON.parse(fs.readFileSync('out/results.json', 'utf8'));
 const failed = results.filter((r) => !r.ok);
+// Report-only phone checks (ROBOT_MOBILE_CHECKS=warn): job summary only, never alerted.
+const phoneWarnings = results.filter((r) => r.ok).flatMap((r) => (r.mobile || []).filter((c) => !c.ok).map((c) => `- WARN **${r.product}/${r.device}** [${c.id}]: ${c.detail}`));
 const flaky = results.filter((r) => r.flaky);
 const slow = results.filter((r) => r.submitMs > 30000);
 const sh = (c) => execSync(c, { encoding: 'utf8' }).trim();
@@ -23,7 +26,7 @@ const esc = (s) => String(s).replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;
 const id = (r) => `${r.product}/${r.device}`;
 
 const issue = (label) => JSON.parse(sh(`gh issue list --label ${label} --state open --json number,body --limit 1`))[0];
-const sigOf = (body) => new Set(((body || '').match(/sig:([^ ]*) -->/) || [])[1]?.split(',').filter(Boolean) ?? []);
+const listOf = (body, key) => ((body || '').match(new RegExp(`${key}:([^ ]*) -->`)) || [])[1]?.split(',').filter(Boolean) ?? [];
 const writeBody = (s) => fs.writeFileSync('/tmp/body.md', s);
 
 async function email(subject, html) {
@@ -55,28 +58,24 @@ const lines = [`${results.length - failed.length}/${results.length} checks passe
   ...failed.map((f) => `- FAIL **${id(f)}** [${f.scenario.entry} ${f.scenario.file}${f.scenario.sides === 2 ? ' 2-sided' : ''}] at *${f.step}*: ${f.detail}`),
   ...(flaky.length ? ['', `Passed on retry: ${flaky.map(id).join(', ')}`] : []),
   ...(slow.length ? ['', `Slow add-to-cart (>30s): ${slow.map((r) => `${id(r)} ${(r.submitMs / 1000).toFixed(0)}s`).join(', ')}`] : [])];
-fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || '/dev/null', lines.join('\n') + '\n');
+fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || '/dev/null', [...lines, ...(phoneWarnings.length ? ['', 'Phone checks (report only):', ...phoneWarnings] : [])].join('\n') + '\n');
 
-// 1. Watch list: what failed last run vs now.
+// 1. Watch list: what failed last time vs now (profiles.mjs `judge`).
 const watch = issue('robot-watch');
-const prev = sigOf(watch?.body);
-const now = new Set(failed.map(id));
+const down = issue('robot-down');
+// A watch issue from before `last:` existed lists only last run's failures.
+const lastRun = /last:/.test(watch?.body || '') ? listOf(watch?.body, 'last') : listOf(watch?.body, 'sig');
 // Daily checks (r.daily, e.g. bulk-quote-pay) run once a day and already
 // retried in-run — waiting for "two runs in a row" would mean a day's delay,
 // so they confirm on their own.
-const confirmed = failed.filter((f) => f.daily || prev.has(id(f)));
-const checked = new Set(results.map(id));
-if (now.size) {
-  writeBody(`<!-- sig:${[...now].join(',')} -->\nFailed this run (not yet confirmed — alerts only if the same check fails next run too):\n\n${lines.join('\n')}\n\n${runUrl}`);
+const { now, waiting, confirmed, carried, stillDown } = judge({ results, last: lastRun, pending: listOf(watch?.body, 'sig'), down: listOf(down?.body, 'sig') });
+if (waiting.length) {
+  writeBody(`<!-- sig:${waiting.join(',')} --><!-- last:${now.join(',')} -->\nFailed the last time checked (not yet confirmed — alerts only if it fails again): ${waiting.join(', ')}\n\n${lines.join('\n')}\n\n${runUrl}`);
   if (watch) sh(`gh issue edit ${watch.number} --body-file /tmp/body.md`);
   else sh(`gh issue create --title "Robot shopper: watching (1 failed run)" --label robot-watch --body-file /tmp/body.md`);
 } else if (watch) sh(`gh issue close ${watch.number} --comment "Clean run. ${runUrl}"`);
 
 // 2. Confirmed outage.
-const down = issue('robot-down');
-// A confirmed failure of a check this run did NOT perform (a daily check,
-// between its runs) is still an outage: it is carried, never "recovered".
-const carried = down ? [...sigOf(down.body)].filter((s) => !checked.has(s)) : [];
 if (confirmed.length) {
   const sig = [...new Set([...confirmed.map(id), ...carried])].sort().join(',');
   writeBody(`<!-- sig:${sig} -->\nFailed two runs in a row (daily checks: failed after an in-run retry):\n\n${confirmed.map((f) => `- **${id(f)}** at *${f.step}*: ${f.detail}`).join('\n')}${carried.length ? `\n\nStill failing, not rechecked this run: ${carried.join(', ')}` : ''}\n\nScreenshots: ${runUrl} (artifacts)\n\nLast checked: ${new Date().toISOString()}`);
@@ -87,11 +86,15 @@ if (confirmed.length) {
       `<p>The robot shopper failed these two runs in a row (30 min apart):</p><ul>${confirmed.map((f) => `<li><b>${esc(f.product)}</b> on ${f.device}: stuck at <i>${esc(f.step)}</i> — ${esc(f.detail)}</li>`).join('')}</ul><p><a href="${runUrl}">Run + screenshots</a></p>`);
     await page('Checkout broken', confirmed.map((f) => `${id(f)}: ${f.step}`).join('\n'));
   } else {
-    const prevSig = [...sigOf(down.body)].sort().join(',');
+    const prevSig = listOf(down.body, 'sig').sort().join(',');
     sh(`gh issue edit ${down.number} --body-file /tmp/body.md`);
     if (prevSig !== sig) await email('Checkout still broken (changed)', `<ul>${confirmed.map((f) => `<li>${esc(id(f))}: ${esc(f.step)} — ${esc(f.detail)}</li>`).join('')}</ul><p><a href="${runUrl}">Run</a></p>`);
   }
-} else if (down && !carried.length && !failed.some((f) => sigOf(down.body).has(id(f)))) {
+} else if (down && !stillDown.length) {
   sh(`gh issue close ${down.number} --comment "All clear. ${runUrl}"`);
   await email('✅ Checkout recovered', `<p>The robot shopper's checks pass again.</p><p><a href="${runUrl}">Run</a></p>`);
+} else if (down && stillDown.length < listOf(down.body, 'sig').length) {
+  // Forget the ones that passed, so rotating phones can each clear their own.
+  writeBody(down.body.replace(/sig:[^ ]* -->/, `sig:${stillDown.join(',')} -->`));
+  sh(`gh issue edit ${down.number} --body-file /tmp/body.md`);
 }
