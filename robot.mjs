@@ -285,7 +285,7 @@ async function runOne(browsers, p, pi, dev) {
     await fileInput.waitFor({ state: 'attached', timeout: 45000 });
     step = `upload ${sc.file}`;
     await fileInput.setInputFiles(here(sc.file));
-    const cta = page.getByRole('button', { name: /(add (order )?to cart|approve)/i }).first();
+    const cta = page.getByRole('button', { name: /(add (order )?to cart|approve|update cart)/i }).first();
     await cta.waitFor({ state: 'visible', timeout: 45000 });
     await answerRequiredChoices(page, cta);
 
@@ -352,7 +352,7 @@ async function runOne(browsers, p, pi, dev) {
         continue;
       }
       // The designer's button reads "Add to cart anyway"; "Submit anyway" was its old name.
-      if (outcome === 'oob') { await page.locator('[data-testid=oob-confirm]').getByRole('button', { name: /(submit|add to cart) anyway/i }).click(); continue; }
+      if (outcome === 'oob') { await page.locator('[data-testid=oob-confirm]').getByRole('button', { name: /(submit|add to cart|update cart) anyway/i }).click(); continue; }
       if (outcome === 'notice') {
         const msg = (await page.locator('[data-testid=editor-notice]').first().innerText()).trim();
         if (/side 2 is blank/i.test(msg) && await page.getByRole('button', { name: /^1 side$/i }).count()) {
