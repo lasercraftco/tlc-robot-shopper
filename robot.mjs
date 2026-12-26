@@ -1,10 +1,13 @@
 // Robot shopper — walks real products from the storefront page through the
 // Design Center to the cart and into Shopify checkout (never pays), on a
-// laptop (Chromium) and a phone (WebKit = Safari's engine). Checks price
+// laptop (Chromium) and a phone (WebKit = Safari's engine by default; see
+// profiles.mjs for the other phone profiles). Checks price
 // agreement at every hop. Scenario rotation covers file types, entry paths
 // and 2-sided designs across runs without making any single run longer.
-import { chromium, webkit, devices } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import fs from 'node:fs';
+import { DEVICE_PROFILES, parseDevices, parseMode, productSubset } from './profiles.mjs';
+import { cartWidth, consentCheckout, editRoundTrip, fieldSize, quantityTaps, runChecks, tapTargets } from './mobile-checks.mjs';
 
 // Point at a Vercel preview build to test a change BEFORE it reaches
 // customers (ROBOT_DC_BASE + ROBOT_BYPASS, set by design-center's CI).
@@ -15,24 +18,29 @@ const TOKEN = process.env.ROBOT_TOKEN || '';
 console.log(`robot cookie: ${TOKEN ? 'set (' + TOKEN.length + ' chars)' : 'MISSING — designs will not be tagged or cleaned up'}`);
 // Without the cookie every design this run saves lands in production as a
 // real customer design and is never cleaned up. Refuse rather than pollute.
-if (!TOKEN && process.env.ROBOT_ALLOW_UNTAGGED !== '1') {
+// ROBOT_DRY=1 writes nothing (no upload, design or cart), so needs no cookie.
+const DRY = process.env.ROBOT_DRY === '1';
+const MOBILE = parseMode(process.env.ROBOT_MOBILE_CHECKS);   // off | warn | enforce
+if (!TOKEN && !DRY && process.env.ROBOT_ALLOW_UNTAGGED !== '1') {
   console.error('ROBOT_TOKEN is not set; refusing to run (set ROBOT_ALLOW_UNTAGGED=1 to override).');
   process.exit(2);
 }
 const SET = process.env.ROBOT_SET || 'core';           // core | full
 const ONLY = process.env.ROBOT_ONLY ? process.env.ROBOT_ONLY.split(',') : null;
-const DEVICES = (process.env.ROBOT_DEVICES || 'phone,laptop').split(',');
 const OUT = process.env.ROBOT_OUT || 'out';
 const CHECKOUT = process.env.ROBOT_CHECKOUT !== '0';
 const RUN_INDEX = Number(process.env.ROBOT_RUN_INDEX ?? Math.floor(Date.now() / (30 * 60 * 1000)));
+const DEVICES = parseDevices(process.env.ROBOT_DEVICES || 'phone,laptop', RUN_INDEX);
 const here = (f) => new URL(`./${f}`, import.meta.url).pathname;
 fs.mkdirSync(OUT, { recursive: true });
 
-const products = JSON.parse(fs.readFileSync(here('products.json')))
+const catalog = JSON.parse(fs.readFileSync(here('products.json')));
+const products = catalog
   .filter((p) => (ONLY ? ONLY.includes(p.type) : SET === 'full' || p.core));
 
 // Rotation: each run, each product+device gets a different scenario. Over
-// 8 runs (4 hours) every product sees every scenario on both devices.
+// 8 runs (4 hours) every product sees every scenario on both devices. (With
+// rotating phone profiles each device+scenario pair takes 32 runs.)
 const SCENARIOS = [
   { entry: 'page',   file: 'art.png' },
   { entry: 'direct', file: 'art.jpg' },
@@ -44,12 +52,13 @@ const SCENARIOS = [
   { entry: 'direct', file: 'art.heic' },
 ];
 const pickScenario = (pi, dev) => {
+  const { isPhone } = DEVICE_PROFILES[dev];
   const sc = process.env.ROBOT_SCENARIO ? SCENARIOS[Number(process.env.ROBOT_SCENARIO)]
-    : SCENARIOS[(RUN_INDEX + pi * 3 + (dev === 'phone' ? 1 : 0)) % SCENARIOS.length];
+    : SCENARIOS[(RUN_INDEX + pi * 3 + (isPhone ? 1 : 0)) % SCENARIOS.length];
   // 2-sided runs on the laptop only: on the phone the sides toggle sits in a
   // collapsible sheet the robot can't drive reliably, and a half-done 2-sided
   // setup reads as a false outage.
-  return dev === 'phone' && sc.sides === 2 ? { ...sc, sides: 1 } : sc;
+  return isPhone && sc.sides === 2 ? { ...sc, sides: 1 } : sc;
 };
 
 // Only our own sites + what they need to render. Every ad/analytics pixel,
@@ -176,12 +185,10 @@ async function bulkQuotePay(browsers) {
   return second;
 }
 
-async function runOne(browsers, p, pi, dev) {
-  const sc = pickScenario(pi, dev);
-  const t0 = Date.now();
-  const res = { product: p.type, device: dev, scenario: sc, ok: false, step: '', detail: '', ms: 0, prices: {} };
-  const browser = dev === 'phone' ? browsers.webkit : browsers.chromium;
-  const ctx = await browser.newContext(dev === 'phone' ? { ...devices['iPhone 13'] } : { viewport: { width: 1366, height: 768 } });
+// Every context the robot shops in: device profile, the robot cookie, and the
+// analytics block.
+async function newShopperContext(browsers, profile) {
+  const ctx = await browsers[profile.engine].newContext(profile.contextOptions);
   const dcHost = new URL(DC).hostname;
   // The cookie must go to whichever Design Center this run is shopping. It was
   // pinned to design.thelasercraft.co, so preview runs (ROBOT_DC_BASE = a
@@ -199,6 +206,67 @@ async function runOne(browsers, p, pi, dev) {
     }
     return route.continue();
   });
+  return ctx;
+}
+
+// Phone-only cart assertions (mobile-checks.mjs). Never throws; the caller
+// decides from ROBOT_MOBILE_CHECKS whether a failure fails the run.
+async function runMobileCartChecks(page, p, dev) {
+  try {
+    if (new URL(page.url()).pathname !== '/cart') await page.goto(`${STORE}/cart`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.getByRole('textbox', { name: 'Quantity', exact: true }).first().waitFor({ state: 'visible', timeout: 45000 });
+  } catch (e) {
+    return [{ id: 'open cart', ok: false, detail: `${dev}: could not reopen the cart: ${String(e.message || e).split('\n')[0].slice(0, 200)}` }];
+  }
+  const checks = [['cart width', () => cartWidth(page)], ['field size', () => fieldSize(page)], ['tap targets', () => tapTargets(page)], ['quantity taps', () => quantityTaps(page)]];
+  // Framed photo ornaments only (or a products.json entry marked editRoundTrip).
+  // Last: it leaves the cart. Preview runs skip it: the cart's edit link always
+  // opens the production Design Center, which never got the robot cookie.
+  if ((p.type === 'photo-ornaments' || p.editRoundTrip) && new URL(DC).hostname === 'design.thelasercraft.co') {
+    checks.push(['edit round trip', () => editRoundTrip(page, { answerRequiredChoices })]);
+  }
+  return runChecks(dev, checks);
+}
+
+// Cookie banner vs sticky design bar, once per phone profile per run, in its
+// own fresh context. Reads only: anything but GET/HEAD is aborted.
+async function consentBarOnce(browsers, dev) {
+  const res = { product: 'consent-bar', device: dev, scenario: { entry: 'page', file: 'no upload' }, ok: true, step: '', detail: '', ms: 0, prices: {} };
+  const t0 = Date.now();
+  const ctx = await newShopperContext(browsers, DEVICE_PROFILES[dev]);
+  try {
+    await ctx.route('**/*', (route) => (['GET', 'HEAD'].includes(route.request().method()) ? route.fallback() : route.abort()));
+    await ctx.addCookies([{ name: '_tlc_gcr', value: '1', domain: '.thelasercraft.co', path: '/', secure: true, sameSite: 'Lax' }]);
+    const page = await ctx.newPage();
+    // Collections with their own sticky design bar; the first still listed wins.
+    const paths = catalog.map((p) => p.page);
+    const path = ['/collections/custom-journals', '/collections/engraved-luggage-tags', '/collections/poker-chips'].find((x) => paths.includes(x));
+    res.mobile = await runChecks(dev, [['consent vs design bar', () => consentCheckout(page, path)]], 60000);
+    const broken = res.mobile.filter((c) => !c.ok);
+    if (broken.length) await page.screenshot({ path: `${OUT}/consent-bar-${dev}.png` }).catch(() => {});
+    if (MOBILE === 'enforce' && broken.length) Object.assign(res, { ok: false, step: 'phone check: consent vs design bar', detail: broken[0].detail });
+  } catch (e) {
+    res.mobile = [{ id: 'consent vs design bar', ok: false, detail: `${dev}: ${String(e.message || e).split('\n')[0].slice(0, 260)}` }];
+    if (MOBILE === 'enforce') Object.assign(res, { ok: false, step: 'phone check: consent vs design bar', detail: res.mobile[0].detail });
+  }
+  res.ms = Date.now() - t0;
+  await ctx.close();
+  return res;
+}
+async function consentBar(browsers, dev) {
+  const first = await consentBarOnce(browsers, dev);
+  if (first.ok) return first;
+  const second = await consentBarOnce(browsers, dev);
+  if (second.ok) return { ...second, flaky: `${first.step}: ${first.detail}` };
+  return second;
+}
+
+async function runOne(browsers, p, pi, dev) {
+  const sc = pickScenario(pi, dev);
+  const t0 = Date.now();
+  const res = { product: p.type, device: dev, scenario: sc, ok: false, step: '', detail: '', ms: 0, prices: {} };
+  const profile = DEVICE_PROFILES[dev];
+  const ctx = await newShopperContext(browsers, profile);
   const page = await ctx.newPage();
   const errors = [], bad = [];
   page.on('pageerror', (e) => errors.push(String(e).slice(0, 200)));
@@ -227,7 +295,7 @@ async function runOne(browsers, p, pi, dev) {
         // The Setup rail button toggles the sheet, and the sheet may be open
         // but collapsed — try until the toggle is actually tappable.
         const tappable = async () => (await two.isVisible().catch(() => false)) && (await two.click({ trial: true, timeout: 1500 }).then(() => true).catch(() => false));
-        if (dev === 'phone') {
+        if (profile.isPhone) {
           const setup = page.getByRole('button', { name: /^setup$/i }).first();
           for (let k = 0; k < 3 && !(await tappable()); k++) {
             const header = page.getByRole('button', { name: /^set(up|…|\.\.\.)?$/i }).filter({ hasNotText: /^setup$/i }).first();
@@ -250,7 +318,7 @@ async function runOne(browsers, p, pi, dev) {
         } else res.twoSided = 'n/a';
 
       } catch (e) {
-        if (dev !== 'phone') throw e;
+        if (!profile.isPhone) throw e;
         res.twoSided = 'skipped (phone sheet)';
       }
     }
@@ -279,7 +347,8 @@ async function runOne(browsers, p, pi, dev) {
         res.blankSide = hasOne ? 'answered: 1 side' : 'answered: mirror';
         continue;
       }
-      if (outcome === 'oob') { await page.getByRole('button', { name: /submit anyway/i }).click(); continue; }
+      // The designer's button reads "Add to cart anyway"; "Submit anyway" was its old name.
+      if (outcome === 'oob') { await page.locator('[data-testid=oob-confirm]').getByRole('button', { name: /(submit|add to cart) anyway/i }).click(); continue; }
       if (outcome === 'notice') {
         const msg = (await page.locator('[data-testid=editor-notice]').first().innerText()).trim();
         if (/side 2 is blank/i.test(msg) && await page.getByRole('button', { name: /^1 side$/i }).count()) {
@@ -358,6 +427,16 @@ async function runOne(browsers, p, pi, dev) {
       }
       res.prices.checkout = coAmounts.length ? Math.max(...coAmounts) : null;
     }
+
+    if (profile.isPhone && MOBILE !== 'off') {
+      step = 'phone checks: open cart';
+      res.mobile = await runMobileCartChecks(page, p, dev);
+      const broken = res.mobile.filter((c) => !c.ok);
+      if (MOBILE === 'enforce' && broken.length) {
+        step = `phone check: ${broken.map((c) => c.id).join(', ')}`;
+        throw new Error(broken.map((c) => c.detail).join(' ; '));
+      }
+    }
     res.ok = true;
   } catch (e) {
     res.step = step;
@@ -371,13 +450,18 @@ async function runOne(browsers, p, pi, dev) {
   return res;
 }
 
-const browsers = { chromium: await chromium.launch(), webkit: DEVICES.includes('phone') ? await webkit.launch() : null };
+const browsers = { chromium: await chromium.launch(), webkit: DEVICES.some((d) => DEVICE_PROFILES[d.name].engine === 'webkit') ? await webkit.launch() : null };
+const day = Math.floor(RUN_INDEX / 48);
+const limited = DEVICES.filter((d) => d.limit !== null);
+const subsets = new Map(DEVICES.map((d) => [d.name, productSubset(products.length, d.limit, day, limited.indexOf(d) * Math.floor(products.length / 2))]));
 const jobs = [];
-products.forEach((p, pi) => DEVICES.forEach((d) => jobs.push([p, pi, d])));
+if (!DRY) products.forEach((p, pi) => DEVICES.forEach((d) => { if (subsets.get(d.name).has(pi)) jobs.push([p, pi, d.name]); }));
+console.log(`devices: ${DEVICES.map((d) => d.name + (d.limit ? `:${d.limit}` : '')).join(',')} | phone checks: ${MOBILE}${DRY ? ' | DRY (read-only checks only)' : ''}`);
 const results = [];
 const CONC = Number(process.env.ROBOT_CONCURRENCY || 2);
 let i = 0;
-const fmt = (r) => `${r.ok ? 'PASS' : 'FAIL'} ${r.product} ${r.device} [${r.scenario.entry} ${r.scenario.file}${r.scenario.sides === 2 ? ' 2-sided' : ''}] ${(r.ms / 1000).toFixed(1)}s ${r.prices.dc != null ? `$${(r.prices.dc / 100).toFixed(2)}` : ''}${r.submitMs > 30000 ? ` SLOW-SUBMIT ${(r.submitMs / 1000).toFixed(0)}s` : ''}${r.ok ? '' : ` — ${r.step}: ${r.detail}`}`;
+const warnings = (r) => (r.mobile || []).filter((c) => !c.ok || c.skipped).map((c) => `\n  ${c.ok ? 'SKIP' : MOBILE === 'enforce' ? 'FAIL' : 'WARN'} [${c.id}] ${c.detail}`).join('');
+const fmt = (r) => `${r.ok ? 'PASS' : 'FAIL'} ${r.product} ${r.device} [${r.scenario.entry} ${r.scenario.file}${r.scenario.sides === 2 ? ' 2-sided' : ''}] ${(r.ms / 1000).toFixed(1)}s ${r.prices.dc != null ? `$${(r.prices.dc / 100).toFixed(2)}` : ''}${r.submitMs > 30000 ? ` SLOW-SUBMIT ${(r.submitMs / 1000).toFixed(0)}s` : ''}${r.ok ? '' : ` — ${r.step}: ${r.detail}`}${warnings(r)}`;
 await Promise.all(Array.from({ length: CONC }, async () => {
   while (i < jobs.length) { const [p, pi, d] = jobs[i++]; const r = await runOne(browsers, p, pi, d); results.push(r); console.log(fmt(r)); }
 }));
@@ -386,11 +470,16 @@ await Promise.all(Array.from({ length: CONC }, async () => {
 for (const f of results.filter((r) => !r.ok)) {
   const pi = products.findIndex((x) => x.type === f.product);
   const r2 = await runOne(browsers, products[pi], pi, f.device);
+  f.mobile = r2.mobile;
   if (r2.ok) { f.ok = true; f.flaky = `${f.step}: ${f.detail}`; console.log(`RETRY-PASS ${f.product} ${f.device}`); }
   else { Object.assign(f, { step: r2.step, detail: r2.detail }); console.log(`RETRY-FAIL ${f.product} ${f.device} — ${r2.step}: ${r2.detail}`); }
 }
-// After the product retries on purpose: bulkQuotePay does its own retry.
-if (BULK_QUOTE) { const r = await bulkQuotePay(browsers); results.push(r); console.log(fmt(r)); }
+// After the product retries on purpose: these two do their own retry.
+if (MOBILE !== 'off') {
+  for (const d of DEVICES.filter((x) => DEVICE_PROFILES[x.name].isPhone)) { const r = await consentBar(browsers, d.name); results.push(r); console.log(fmt(r)); }
+}
+if (DRY) console.log('dry run: no products shopped, no bulk-quote check');
+else if (BULK_QUOTE) { const r = await bulkQuotePay(browsers); results.push(r); console.log(fmt(r)); }
 else if (SET === 'full' && !BQ_TOKEN) console.log('bulk-quote pay check skipped: ROBOT_BULK_QUOTE_TOKEN not set');
 await browsers.chromium.close(); await browsers.webkit?.close();
 fs.writeFileSync(`${OUT}/results.json`, JSON.stringify(results, null, 2));

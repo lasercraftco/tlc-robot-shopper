@@ -1,8 +1,9 @@
 name: Robot shopper
 
-# Every 30 min: the top products, phone + laptop, Design Center -> upload ->
+# Every 30 min: the top products, iPhone + laptop + one rotating extra phone profile, Design Center -> upload ->
 # Add to cart -> storefront cart -> Shopify checkout loads (HTTP 200, never
-# pays). Nightly: the full catalog + the bulk-quote /pay check.
+# pays). Nightly: the full catalog (laptop, iPhone, Android; in-app and small
+# phone on 4 products each) + the bulk-quote /pay check.
 # Public repo = free GitHub Actions minutes. The only secrets (robot cookie,
 # a send-only email key) are repo secrets, never exposed to forks.
 on:
@@ -30,7 +31,8 @@ concurrency:
 jobs:
   shop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The nightly full run is ~90 product visits (was 56, up to 23 min).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -53,6 +55,9 @@ jobs:
           ROBOT_TOKEN: ${{ secrets.ROBOT_TOKEN }}
           ROBOT_CONCURRENCY: 4
           ROBOT_SET: ${{ github.event.schedule == '0 10 * * *' && 'full' || inputs.set || 'core' }}
+          ROBOT_DEVICES: ${{ (github.event.schedule == '0 10 * * *' || inputs.set == 'full') && 'phone,laptop,android,inapp:4,small:4' || 'phone,laptop,rotate' }}
+          # Repo variable: off | warn (default, report only) | enforce.
+          ROBOT_MOBILE_CHECKS: ${{ vars.ROBOT_MOBILE_CHECKS || 'warn' }}
           # Daily bulk-quote pay check rides the nightly full run (no new job).
           ROBOT_BULK_QUOTE_TOKEN: ${{ secrets.ROBOT_BULK_QUOTE_TOKEN }}
           ROBOT_BULK_QUOTE: ${{ inputs.bulk_quote && '1' || '' }}

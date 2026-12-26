@@ -4,7 +4,8 @@
   "description": "Synthetic checkout monitor for thelasercraft.co",
   "main": "index.js",
   "scripts": {
-    "shop": "node robot.mjs"
+    "shop": "node robot.mjs",
+    "test": "node --test test/*.test.mjs"
   },
   "keywords": [],
   "author": "",
