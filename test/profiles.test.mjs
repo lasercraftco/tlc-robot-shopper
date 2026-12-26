@@ -17,13 +17,14 @@ test('the new profiles', () => {
 });
 
 test('rotation covers every phone profile with every scenario', () => {
-  const seen = new Set(Array.from({ length: 32 }, (_, r) => `${rotatePhone(r)}:${r % 8}`));
-  assert.equal(seen.size, 32);
-  for (let r = 0; r < 64; r += 8) assert.deepEqual(new Set([0, 1, 2, 3].map((k) => rotatePhone(r + k))), new Set(ROTATION));
+  const seen = new Set(Array.from({ length: 24 }, (_, r) => `${rotatePhone(r)}:${r % 8}`));
+  assert.equal(seen.size, 24);
+  for (let r = 0; r < 48; r += 3) assert.deepEqual(new Set([0, 1, 2].map((k) => rotatePhone(r + k))), new Set(ROTATION));
+  assert.ok(!ROTATION.includes('phone'), 'the iPhone profile runs every time, never rotated');
 });
 
 test('ROBOT_DEVICES parsing', () => {
-  assert.deepEqual(parseDevices('rotate,laptop', 1), [{ name: 'android', limit: null }, { name: 'laptop', limit: null }]);
+  assert.deepEqual(parseDevices('phone,laptop,rotate', 1), [{ name: 'phone', limit: null }, { name: 'laptop', limit: null }, { name: 'inapp', limit: null }]);
   assert.deepEqual(parseDevices('phone, inapp:4', 0), [{ name: 'phone', limit: null }, { name: 'inapp', limit: 4 }]);
   assert.throws(() => parseDevices('tablet', 0), /unknown device/);
   assert.throws(() => parseDevices('small:0', 0), /bad product limit/);

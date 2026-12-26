@@ -1,6 +1,6 @@
 name: Robot shopper
 
-# Every 30 min: the top products, laptop + one rotating phone profile, Design Center -> upload ->
+# Every 30 min: the top products, iPhone + laptop + one rotating extra phone profile, Design Center -> upload ->
 # Add to cart -> storefront cart -> Shopify checkout loads (HTTP 200, never
 # pays). Nightly: the full catalog (laptop, iPhone, Android; in-app and small
 # phone on 4 products each) + the bulk-quote /pay check.
@@ -55,7 +55,7 @@ jobs:
           ROBOT_TOKEN: ${{ secrets.ROBOT_TOKEN }}
           ROBOT_CONCURRENCY: 4
           ROBOT_SET: ${{ github.event.schedule == '0 10 * * *' && 'full' || inputs.set || 'core' }}
-          ROBOT_DEVICES: ${{ (github.event.schedule == '0 10 * * *' || inputs.set == 'full') && 'phone,laptop,android,inapp:4,small:4' || 'rotate,laptop' }}
+          ROBOT_DEVICES: ${{ (github.event.schedule == '0 10 * * *' || inputs.set == 'full') && 'phone,laptop,android,inapp:4,small:4' || 'phone,laptop,rotate' }}
           # Repo variable: off | warn (default, report only) | enforce.
           ROBOT_MOBILE_CHECKS: ${{ vars.ROBOT_MOBILE_CHECKS || 'warn' }}
           # Daily bulk-quote pay check rides the nightly full run (no new job).

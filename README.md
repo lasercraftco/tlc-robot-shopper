@@ -31,9 +31,9 @@ Products live in `products.json`. Local run: `npm ci && npx playwright install c
 | `inapp` | WebKit | iPhone 13 at 393x590 with an Instagram user agent. An approximation of the Instagram WebView, not the real thing |
 | `small` | Chromium | 320x640 touch, 2x |
 
-`rotate` means one of `phone, android, inapp, small`, picked from the run index.
+`rotate` means one of `android, inapp, small`, picked from the run index. The iPhone profile (`phone`) is never rotated: it runs every time.
 `name:4` shops only 4 products on that profile, a different 4 each day.
-The 30-minute run is `rotate,laptop`; nightly is `phone,laptop,android,inapp:4,small:4`.
+The 30-minute run is `phone,laptop,rotate`; nightly is `phone,laptop,android,inapp:4,small:4`.
 
 ### Rotation and alerting
 

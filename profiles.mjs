@@ -23,12 +23,15 @@ export const DEVICE_PROFILES = {
   },
 };
 
-export const ROTATION = ['phone', 'android', 'inapp', 'small'];
+// The iPhone profile (`phone`) is NOT in the rotation: it runs every time, as it
+// always has, so an iPhone-only break is still confirmed within two runs.
+export const ROTATION = ['android', 'inapp', 'small'];
 
 // One phone profile per run. The shift every 8 runs matters: the scenario is
 // picked from runIndex % 8, so a plain runIndex % 4 would pin each profile to
 // the same few scenarios forever.
-export const rotatePhone = (runIndex) => ROTATION[(runIndex + Math.floor(runIndex / 8)) % ROTATION.length];
+// 3 profiles against 8 scenarios (coprime): every pairing comes round in 24 runs.
+export const rotatePhone = (runIndex) => ROTATION[runIndex % ROTATION.length];
 
 // ROBOT_DEVICES: comma list of profile names. `rotate` = this run's phone
 // profile. `name:N` = that profile on only N products (see productSubset).
