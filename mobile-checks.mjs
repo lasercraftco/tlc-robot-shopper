@@ -90,13 +90,29 @@ async function settledQty(page) {
   throw new Error(`quantity never settled (last ${last})`);
 }
 
-// Like a thumb: fixed rhythm, and no waiting for a busy button to come back.
-// A tap that lands on a disabled button is lost, exactly as for a shopper.
+// Like a thumb: fixed rhythm, at the button's own spot on the glass, and no
+// waiting for a busy button to come back. A tap that lands on a disabled button
+// is lost, exactly as for a shopper. The button is brought to the middle of the
+// screen first (a shopper taps what they can see); if something else is on top
+// of it there, that is the finding, and the error names it.
 async function tapRepeatedly(page, button, times) {
+  await button.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  await page.waitForTimeout(300);
   const start = Date.now();
   for (let i = 0; i < times; i++) {
     await page.waitForTimeout(Math.max(0, start + i * 280 - Date.now()));
-    await button.tap({ force: true, timeout: 5000 });
+    const at = await button.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const top = document.elementFromPoint(x, y);
+      const covered = top && top !== el && !el.contains(top)
+        ? `${top.tagName.toLowerCase()}${top.getAttribute('data-testid') ? `[${top.getAttribute('data-testid')}]` : ''} "${(top.textContent || '').trim().slice(0, 30)}"`
+        : null;
+      return { x, y, covered, inView: y > 0 && y < innerHeight };
+    }, null, { timeout: 5000 }).catch((e) => { throw new Error(`the quantity button went away mid-taps (now on ${page.url().slice(0, 80)}): ${String(e.message).split('\n')[0]}`); });
+    if (!at.inView) throw new Error('the quantity button is off screen after scrolling to it');
+    if (at.covered) throw new Error(`the quantity button is covered by ${at.covered}`);
+    await page.touchscreen.tap(at.x, at.y);
   }
 }
 

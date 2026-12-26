@@ -110,6 +110,10 @@ async function enterFromPage(page, p) {
   for (let i = n - 1; i >= 0; i--) {
     const c = cands.nth(i);
     if (!(await c.isVisible().catch(() => false))) continue;
+    // A link that merely starts with "Personalize…" (a blog post, a guide) is
+    // not the design button: clicking it leaves the page and hides the real one.
+    const href = await c.getAttribute('href').catch(() => null);
+    if (href && !/design\.thelasercraft\.co|\/design\/|dc-handoff|^#/.test(href)) continue;
     await c.scrollIntoViewIfNeeded().catch(() => {});
     await Promise.all([page.waitForURL(/design\.thelasercraft\.co/, { timeout: 10000 }), c.click()]).catch(() => {});
     if (page.url().includes('design.thelasercraft.co')) return;
