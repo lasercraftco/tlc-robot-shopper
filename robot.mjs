@@ -333,6 +333,14 @@ async function runOne(browsers, p, pi, dev) {
 
     step = 'add to cart';
     for (let attempt = 0; attempt < 3; attempt++) {
+      // A required question can appear AFTER the button first unlocks: the
+      // engrave question waits for the upload to decode, and on the iPhone
+      // profile that lands a moment later (run 52063239042: the robot saw the
+      // button live, moved on, and then sat 30s in front of "Pick what you
+      // want engraved"). A shopper would see the question and answer it, so
+      // give it a moment to show and answer again before every click.
+      await page.waitForTimeout(1500);
+      await answerRequiredChoices(page, cta);
       const tClick = Date.now();
       await cta.click();
       const outcome = await Promise.race([
