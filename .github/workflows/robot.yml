@@ -56,8 +56,11 @@ jobs:
           ROBOT_CONCURRENCY: 4
           ROBOT_SET: ${{ github.event.schedule == '0 10 * * *' && 'full' || inputs.set || 'core' }}
           ROBOT_DEVICES: ${{ (github.event.schedule == '0 10 * * *' || inputs.set == 'full') && 'phone,laptop,android,inapp:4,small:4' || 'phone,laptop,rotate' }}
-          # Repo variable: off | warn (default, report only) | enforce.
-          ROBOT_MOBILE_CHECKS: ${{ vars.ROBOT_MOBILE_CHECKS || 'warn' }}
+          # Repo variable: off | warn (report only) | enforce (default since
+          # 2026-12-27: ten runs in a row across phone, android, small and
+          # in-app with no phone-check warning). Set the variable to `warn` to
+          # go back to report-only without a code change.
+          ROBOT_MOBILE_CHECKS: ${{ vars.ROBOT_MOBILE_CHECKS || 'enforce' }}
           # Daily bulk-quote pay check rides the nightly full run (no new job).
           ROBOT_BULK_QUOTE_TOKEN: ${{ secrets.ROBOT_BULK_QUOTE_TOKEN }}
           ROBOT_BULK_QUOTE: ${{ inputs.bulk_quote && '1' || '' }}
