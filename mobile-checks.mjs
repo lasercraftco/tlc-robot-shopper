@@ -96,8 +96,16 @@ async function settledQty(page) {
 // screen first (a shopper taps what they can see); if something else is on top
 // of it there, that is the finding, and the error names it.
 async function tapRepeatedly(page, button, times) {
-  await button.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
-  await page.waitForTimeout(300);
+  // 'instant': the site scrolls smoothly, and a tap aimed mid-glide misses.
+  await button.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
+  // Wait until the button has stopped moving and is on screen (up to 3 s).
+  let last = null;
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(250);
+    const y = await button.evaluate((el) => { const r = el.getBoundingClientRect(); return Math.round(r.top + r.height / 2) + (r.top > 0 && r.bottom < innerHeight ? 0 : 100000); }).catch(() => null);
+    if (y !== null && y === last && y < 100000) break;
+    last = y;
+  }
   const start = Date.now();
   for (let i = 0; i < times; i++) {
     await page.waitForTimeout(Math.max(0, start + i * 280 - Date.now()));
